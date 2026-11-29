@@ -225,3 +225,5 @@ logs/
 # PyCharm project settings are personal
 .idea/
 stuff/
+# Exercise 5: appointments the agent creates (var/calendar.jsonl) stay local
+var/

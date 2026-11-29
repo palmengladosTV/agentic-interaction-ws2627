@@ -35,6 +35,14 @@ def definition(data: DataService) -> dict:
     }
 
 
+def describe(arguments: dict) -> str:
+    """The call in words, for the plan and the report."""
+    return (
+        f"read the train connections {arguments.get('from')} -> {arguments.get('to')} "
+        f"on {arguments.get('date')}"
+    )
+
+
 def run(arguments: dict, data: DataService) -> dict:
     day = args.day(arguments)
     origin_name, destination_name = args.text(arguments, "from"), args.text(arguments, "to")

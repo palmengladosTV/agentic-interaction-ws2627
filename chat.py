@@ -3,6 +3,9 @@
 Start it with `python chat.py` (or by double-clicking it): it switches to the project's .venv on
 its own. Every question is an independent agent run, exactly like `python -m agent "..."`, and
 writes its own log file. The chat keeps no history between questions.
+
+The condition of exercise 5 comes from the first argument (`python chat.py preview`), else from
+CONDITION; if neither is set, the chat asks for it once at the start.
 """
 
 import os
@@ -23,14 +26,17 @@ if VENV_PYTHON.exists() and Path(sys.prefix).resolve() != VENV.resolve():
         sys.exit(0)
 
 from agent.cli import run  # noqa: E402  (import only after the interpreter is settled)
+from agent.config import CONDITIONS  # noqa: E402
 
 EXIT_COMMANDS = {"exit", "quit", "q"}
 
 
 def main() -> int:
-    print("Calendar agent - interactive test")
-    print("Every question is a separate run with its own log in logs/. Type 'exit' to quit.")
     try:
+        # Every run of this chat uses the same condition.
+        os.environ["CONDITION"] = _choose_condition()
+        print(f"Calendar agent - interactive test, CONDITION={os.environ['CONDITION']}")
+        print("Every question is a separate run with its own log in logs/. Type 'exit' to quit.")
         while True:
             question = input("\nYou: ").strip()
             if not question:
@@ -38,7 +44,7 @@ def main() -> int:
             if question.lower() in EXIT_COMMANDS:
                 return 0
 
-            print("Agent: ", end="", flush=True)
+            # In preview, plan and questions come first (on stderr), then the answer.
             exit_code, log_path = run(question)
             status = "" if exit_code == 0 else f"exit code {exit_code}, "
             print(f"({status}log: {log_path.relative_to(ROOT)})")
@@ -46,6 +52,16 @@ def main() -> int:
         # Ctrl+D / Ctrl+Z or Ctrl+C ends the chat.
         print()
         return 0
+
+
+def _choose_condition() -> str:
+    value = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("CONDITION", "")
+    value = value.strip().lower()
+    while value not in CONDITIONS:
+        if value:
+            print(f"Unknown condition {value!r}.")
+        value = input("Condition (preview/direct): ").strip().lower()
+    return value
 
 
 if __name__ == "__main__":

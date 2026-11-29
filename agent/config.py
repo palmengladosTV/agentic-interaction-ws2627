@@ -11,6 +11,9 @@ REQUIRED = ("OPENAI_BASE_URL", "MODEL", "OPENAI_API_KEY", "DATA_BASE_URL")
 # Upper bound on steps (model calls) per run, optionally overridden by MAX_STEPS. Without it, a
 # model that keeps calling tools would loop forever, and every step resends the whole history.
 DEFAULT_MAX_STEPS = 10
+# The two study conditions (exercise 5). There is no default: a run without a valid CONDITION
+# does not start, so no run ends up in a condition by accident.
+CONDITIONS = ("preview", "direct")
 
 
 class ConfigError(RuntimeError):
@@ -23,7 +26,9 @@ class Config:
     model: str
     api_key: str
     data_base_url: str
+    condition: str
     max_steps: int = DEFAULT_MAX_STEPS
+    auto_approve: bool = False
 
 
 def load_config() -> Config:
@@ -39,8 +44,29 @@ def load_config() -> Config:
         model=os.environ["MODEL"],
         api_key=os.environ["OPENAI_API_KEY"],
         data_base_url=os.environ["DATA_BASE_URL"].rstrip("/"),
+        condition=_condition(),
         max_steps=_max_steps(),
+        auto_approve=_auto_approve(),
     )
+
+
+def _condition() -> str:
+    raw = os.environ.get("CONDITION", "").strip()
+    if raw.lower() not in CONDITIONS:
+        found = f"got {raw!r}" if raw else "it is not set"
+        raise ConfigError(
+            f"CONDITION must be preview or direct, {found} "
+            '(e.g. CONDITION=preview python -m agent "...")'
+        )
+    return raw.lower()
+
+
+def _auto_approve() -> bool:
+    """AUTO_APPROVE=1 approves every irreversible action in preview without asking."""
+    raw = os.environ.get("AUTO_APPROVE", "").strip()
+    if raw not in ("", "0", "1"):
+        raise ConfigError(f"AUTO_APPROVE must be 1 or 0, got {raw!r}")
+    return raw == "1"
 
 
 def _max_steps() -> int:

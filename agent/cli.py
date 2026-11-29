@@ -1,4 +1,7 @@
-"""One complete agent run: log file, answer on stdout, errors on stderr, exit code."""
+"""One complete agent run: log file, answer on stdout, errors on stderr, exit code.
+
+Plan, approval question and report of the condition (exercise 5) also go to stderr.
+"""
 
 import sys
 import time
@@ -9,7 +12,7 @@ from .config import REPO_ROOT, load_config
 from .run_log import RunLog
 
 LOG_DIR = REPO_ROOT / "logs"
-USAGE = 'usage: python -m agent "<question about the calendar>"'
+USAGE = 'usage: CONDITION=preview|direct python -m agent "<question about the calendar>"'
 
 
 class UsageError(ValueError):
@@ -22,9 +25,11 @@ def run(question: str) -> tuple[int, Path]:
     The last line of every log says how the run ended: "final" (exit code 0) or "error" with
     fatal true and the exit code.
     """
-    # Answers may contain characters the Windows console code page cannot encode.
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+    # Answers, plans and reports may contain characters the Windows console code page cannot
+    # encode.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     question = question.strip()
     started = time.perf_counter()
     exit_code = 1
@@ -36,6 +41,7 @@ def run(question: str) -> tuple[int, Path]:
                 raise UsageError(USAGE)
             config = load_config()
             log.model = config.model
+            log.condition = config.condition
             log.write(
                 "user_task",
                 ok=True,
@@ -44,6 +50,7 @@ def run(question: str) -> tuple[int, Path]:
                 base_url=config.base_url,
                 data_base_url=config.data_base_url,
                 max_steps=config.max_steps,
+                auto_approve=config.auto_approve,
             )
             answer = core.answer(question, config, log)
             print(answer, flush=True)

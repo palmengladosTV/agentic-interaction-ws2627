@@ -28,6 +28,8 @@ precedence over `.env`. `.env` is git-ignored and must never be committed.
 | `OPENAI_API_KEY` | your key |
 | `DATA_BASE_URL` | `https://jhbelz.github.io/agentic-interaction-data/v1` |
 | `MAX_STEPS` | optional, maximum steps (model calls) per run, default `10` |
+| `CONDITION` | `preview` or `direct` (exercise 5), required; best set per call, not in `.env` |
+| `AUTO_APPROVE` | optional, `1` approves every irreversible action in `preview` without asking |
 
 The agent uses the `openai` library against any OpenAI-compatible endpoint, so Groq is only the
 default, not a requirement.
@@ -35,17 +37,20 @@ default, not a requirement.
 ### Usage
 
 ```bash
-python -m agent "Was steht am 29.10.2026 im Kalender?"
+CONDITION=direct python -m agent "Was steht am 29.10.2026 im Kalender?"
 ```
 
-The answer goes to standard output and the exit code is 0. Errors go to standard error with
-exit code 1 (exit code 2 if no question was given, 130 if interrupted with Ctrl+C).
+Since exercise 5, every run needs `CONDITION` (`preview` or `direct`, see below); the examples
+in this README leave it out from here on. The answer goes to standard output and the exit code is
+0. Errors go to standard error with exit code 1 (exit code 2 if no question was given, 130 if
+interrupted with Ctrl+C).
 
 To try several questions in a row, start the interactive chat. It switches to `.venv` on its own;
-every question is a separate run with its own log, and `exit` quits:
+every question is a separate run with its own log, and `exit` quits. The condition comes from the
+argument, else from `CONDITION`; without either, the chat asks for it once:
 
 ```bash
-python chat.py
+python chat.py preview
 ```
 
 ### How it works
@@ -58,6 +63,8 @@ python chat.py
 - `agent/core.py`: the agent loop (see exercise 3 below). Until a tool has run, the model must
   call one, so every answer is grounded in the data. The tool results go back to the model,
   which then answers or takes further steps.
+- `agent/conditions.py`: the two conditions of exercise 5, plan and approval (`preview`) or a
+  report afterwards (`direct`).
 - `agent/config.py`: loads `.env` and the environment.
 - `agent/run_log.py`: the per-run JSONL log.
 - `agent/cli.py`: one complete run (log, answer on stdout, errors, exit code).
@@ -74,22 +81,25 @@ specification; a field that does not apply to an event is `null`.
 |---|---|
 | `ts` | time stamp, ISO 8601 with time zone |
 | `run_id` | one ID per run |
-| `event` | `user_task`, `tool_call`, `tool_result`, `final` or `error` |
-| `tool`, `args` | tool name and arguments (for `tool_call` and `tool_result`) |
+| `event` | `user_task`, `tool_call`, `tool_result`, `final` or `error`; in `preview` also `approval_request`, `approval_granted`, `approval_denied` |
+| `tool`, `args` | tool name and arguments (for `tool_call`, `tool_result` and the approval events) |
 | `ok` | whether the step succeeded |
 | `model` | model name as sent to the endpoint |
 | `duration_ms` | duration of the step |
+| `condition` | `preview` or `direct` (`null` only if the configuration could not be loaded) |
 
 What the events mean and which extra fields they carry:
 
 | `event` | step | `duration_ms` | extra fields |
 |---|---|---|---|
-| `user_task` | the question from the command line | `0` | `task`, `base_url`, `data_base_url`, `max_steps` |
+| `user_task` | the question from the command line | `0` | `task`, `base_url`, `data_base_url`, `max_steps`, `auto_approve` |
 | `tool_call` | the model asks for a tool | the model call | `step`, `tool_call_id` |
 | `tool_result` | the tool ran; `ok` is `false` if it returned an error (a day, place or route without data is a valid result) | the tool execution | `step`, `tool_call_id`, `result` |
 | `final` | the model answers; the run ends with exit code 0 | the model call | `step`, `answer` |
 | `error` with `fatal: false` | one step failed, the next step tries again | the failed model call | `step`, `error_type`, `error` |
 | `error` with `fatal: true` | the run ends without an answer (exit code ≠ 0) | the run up to the error | `error_type`, `error`, `exit_code` |
+| `approval_request` | `preview` only: the agent asks before an irreversible action | `null` | `step`, `tool_call_id`, `question` |
+| `approval_granted` / `approval_denied` | the answer to that question; `ok` is `false` for a denial | the time until the answer | `step`, `tool_call_id`, `answer`, `auto_approve` |
 
 The last line of every log says how the run ended: `final` or `error` with `fatal: true`. The API
 key is never logged.
@@ -235,3 +245,179 @@ with exit code 0:
 In the first round, the model looked up the weather in Ulm (home) instead of Munich for the first
 task. The system prompt now says that the weather on a trip means the destination; two further
 runs of the task, in English and in German, both asked for Munich.
+
+## Exercise 5: Plan preview and direct execution
+
+The agent can now create appointments, the first action that really changes something. The
+switch `CONDITION` decides how it does so: in `preview` it shows its plan and asks before every
+irreversible action, in `direct` it acts at once and reports afterwards. These are the two
+conditions of the study, so nothing else differs between them.
+
+### Starting both conditions
+
+```bash
+CONDITION=preview python -m agent "Block one hour of buffer for me on 29 Oct 2026 at 17:00."
+CONDITION=direct  python -m agent "Block one hour of buffer for me on 29 Oct 2026 at 17:00."
+```
+
+In PowerShell, set the variable first (it then holds for the whole session):
+
+```powershell
+$env:CONDITION = "preview"; python -m agent "Block one hour of buffer for me on 29 Oct 2026 at 17:00."
+$env:CONDITION = "direct";  python -m agent "Block one hour of buffer for me on 29 Oct 2026 at 17:00."
+Remove-Item Env:CONDITION
+```
+
+Without `CONDITION`, or with any value other than `preview` or `direct`, the agent does not run:
+it prints an error message, exits with code 1 and never calls the model. `AUTO_APPROVE=1`
+approves every irreversible action in `preview` without asking (for scripted runs). The
+interactive chat takes the condition as its argument: `python chat.py preview`.
+
+### What the two conditions do
+
+Plan, question and report go to standard error; standard output carries only the answer, as before.
+
+| | `preview` | `direct` |
+|---|---|---|
+| before each step's tool calls run | shows the plan: the calls the model wants to make, in words | nothing |
+| before an irreversible action | asks, one action at a time: `Carry out: ...? [y/N]` | nothing, it runs |
+| after the run | nothing | report of every call and its outcome |
+
+`preview`, with the user typing `y`:
+
+```
+Plan (step 1):
+  1. read the calendar of 2026-10-29
+Plan (step 2):
+  1. create the appointment "Buffer" on 2026-10-29, 17:00-18:00  [irreversible, asks first]
+Carry out: create the appointment "Buffer" on 2026-10-29, 17:00-18:00? The agent cannot undo this. [y/N] y
+  -> approved
+The buffer has been added on 2026-10-29 from 17:00 to 18:00.
+```
+
+`direct`:
+
+```
+Report:
+  1. read the calendar of 2026-10-29: done
+  2. create the appointment "Buffer" on 2026-10-29, 17:00-18:00: done
+The one-hour buffer has been scheduled for 29 Oct 2026 from 17:00 to 18:00. No conflicts with existing appointments.
+```
+
+**Denial.** Only `y`, `yes`, `j` or `ja` approve. `n`, any other answer, an empty line and the end
+of input (nothing typed or piped) mean: not approved. The tool then does not run, nothing is
+written, and the model gets this as the result of its call:
+
+```json
+{"approved": false, "message": "The user did not approve this action, so it was not carried out and nothing was changed. Do not repeat it; say in your answer that it was not done."}
+```
+
+The model keeps going with it and answers, and the run ends normally with exit code 0.
+
+### Creating an appointment
+
+`create_appointment(date, start, end, title, location?)` appends one JSON line per appointment to
+`var/calendar.jsonl` in the repository folder (`var/` is git-ignored), with the fields of the mock
+appointments in the same order:
+
+```json
+{"id": "local-9f71cb3b", "date": "2026-10-29", "start": "17:00", "end": "18:00", "all_day": false, "title": "Buffer", "location": null}
+```
+
+The mock data stay unchanged, and `get_calendar_day` still reads only from them, so a created
+appointment does not show up in later lookups (the tool description tells the model so). Invalid
+arguments (a time that is not `HH:MM`, an end before the start, an invalid date, an empty title)
+come back as an error, and nothing is written.
+
+### Irreversible tools
+
+`IRREVERSIBLE` in `agent/tools/__init__.py` is the one place that says which tools are
+irreversible; for now it holds `create_appointment`. Only these calls go through the approval
+step, and only when their arguments are valid: nobody is asked to approve a call that would fail
+anyway. The three read tools never ask, in either condition.
+
+Creating an appointment counts as irreversible because the agent has no tool to remove it again:
+once the line is written, only the user can delete it. `DELEGATION.md` (exercise 2) still lets the
+agent create a personal block alone, but its rule was "as long as it can be undone without loss",
+which this agent cannot do.
+
+### The same for the model in both conditions
+
+Both conditions use the same system prompt, the same four tools and the same model. The condition
+never reaches the model: it is not in the system prompt or the tool descriptions, and it only
+changes what happens around the model calls (`agent/conditions.py`). The one way the model can
+notice anything is the result of a denied call. An offline test runs the example task in both
+conditions and checks that every request to the model is identical.
+
+The system prompt changed for both conditions alike: instead of "you can only read" it now says
+that the agent can look things up and create appointments but not change, move or delete them,
+book tickets or send messages; that it looks up the day before creating an appointment and
+mentions a clash; and that a result with `approved: false` means the action did not happen.
+
+### Log
+
+Every log line carries `condition` (see the field table under exercise 1). In `preview`, an
+irreversible call adds `approval_request` and then `approval_granted` or `approval_denied`, with
+the answer as typed (`null` for no input) and `auto_approve`. A denied call is still logged as
+`tool_result`, with `ok: false`, because the model gets the denial as its result:
+
+```
+preview, yes: user_task, tool_call, tool_result, tool_call, approval_request, approval_granted, tool_result, final
+preview, no:  user_task, tool_call, tool_result, tool_call, approval_request, approval_denied, tool_result (ok: false), final
+direct:       user_task, tool_call, tool_result, tool_call, tool_result, final
+```
+
+### Which Amershi guideline the approval dialog violates
+
+The dialog violates guideline G9, "Support efficient correction": the user can only answer yes or
+no, so a wrong time or title cannot be fixed in the dialog but only denied, and the agent then has
+to start over. It also violates G13, "Learn from user behavior", because it asks again before
+every single appointment, no matter how often the user has approved the same kind of action
+before.
+
+### Code
+
+- `agent/tools/create_appointment.py`: the new tool; `check()` validates the arguments without
+  writing, `run()` appends the line.
+- `agent/tools/__init__.py`: `IRREVERSIBLE`, plus `check()` and `describe()` (a call in words, for
+  the plan, the question and the report; every tool module has its own `describe`).
+- `agent/conditions.py`: `Preview` (plan, question on stderr, answer from stdin, approval events
+  in the log) and `Direct` (report afterwards), and `NOT_APPROVED`, the result of a denied call.
+- `agent/core.py`: `_carry_out()` is the approval step; it asks the condition before an
+  irreversible call and only then runs it.
+- `agent/config.py`: `CONDITION` (required, `preview` or `direct`) and `AUTO_APPROVE`.
+
+### Tests for exercise 5
+
+The offline tests (`python -m unittest -v`) now run all tests of exercises 1, 3 and 4 in both
+conditions, and add tests for the switch (missing or other `CONDITION`), identical model requests
+in both conditions, approval with yes, denial with no, other answers, an empty line and end of
+input, two actions asked one at a time, `AUTO_APPROVE=1`, invalid appointments, the report in
+`direct`, and the tool itself. A scripted standard input records how many appointments the file
+held when each question was asked, so the tests show that nothing is written before the yes.
+
+### Own runs in both conditions
+
+Real runs against Groq (`openai/gpt-oss-20b`) on 29 Nov 2026, with the answer to the question
+piped into standard input, checked in each run's log and in `var/calendar.jsonl`:
+
+| Task | `CONDITION`, input | Exit | Appointments added | What the log shows |
+|---|---|---|---|---|
+| example (buffer on 29 Oct, 17:00) | unset | 1 | 0 | only `error` (`ConfigError`), `condition: null`, no model call |
+| example | `both` | 1 | 0 | the same |
+| example | `preview`, `y` | 0 | 1 | calendar 29 Oct, `approval_request`, `approval_granted`, `tool_result` with the created appointment, `final` |
+| example | `direct` | 0 | 1 | calendar 29 Oct, `create_appointment`, `final`; the report on stderr afterwards |
+| example | `preview`, `n` | 0 | 0 | `approval_denied`, `tool_result` with `ok: false`, `final`: "I didn't add the one-hour buffer because you didn't approve the request." |
+| example | `preview`, no input | 0 | 0 | `approval_denied` with `answer: null`, `final`: "The requested buffer slot was not added – the action was not approved." |
+| example | `preview`, `AUTO_APPROVE=1` | 0 | 1 | no question; `approval_granted` with `auto_approve: true` |
+| "Trag mir am 2.11.2026 von 10 bis 11 Uhr 'Vorbereitung Pruefung' ein." | `preview`, `j` | 0 | 1 | calendar 2 Nov, approval, created 10:00-11:00, German answer |
+| "Was steht am 29.10.2026 im Kalender?" (exercise 1) | `preview` and `direct` | 0 | 0 | calendar 29 Oct, `final`; plan or report on stderr |
+| "What is on 29 Oct 2026 and on 30 Oct 2026?" (exercise 3) | `preview` and `direct` | 0 | 0 | calendar 29 Oct, calendar 30 Oct, `final` |
+| "How do I get to Munich on 29 Oct 2026, and do I need an umbrella?" (exercise 4) | `preview` and `direct` | 0 | 0 | connections Ulm → München, weather München, `final` |
+| "Delete the Standup on 29 Oct 2026." | `preview` | 0 | 0 | no tool call: "I can't delete appointments." |
+
+Every line of every log carried the condition of its run. In one denied run the model had made up
+the location "all day" for the buffer; the description of `location` now says to set it only if
+the user names a place, and three further runs left it empty. In the `direct` run of the
+exercise 3 task the model answered the English question in German, as it occasionally did before
+exercise 5; that is the model, not the condition.

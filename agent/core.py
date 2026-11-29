@@ -4,6 +4,9 @@ Every step is one model call. If the model asks for tools, they run and their re
 the history for the next step. A step that goes wrong is logged and the next step tries again, so a
 single bad step does not abort the run; only the step limit or an error that a retry cannot fix
 (wrong key, unknown model) ends a run without an answer.
+
+The condition (preview or direct, see conditions.py) only decides what the user sees and whether an
+irreversible call waits for approval. The model calls are the same in both conditions.
 """
 
 import json
@@ -13,7 +16,7 @@ from datetime import date
 import openai
 from openai import OpenAI
 
-from . import tools
+from . import conditions, tools
 from .config import Config
 from .data_service import DataService
 from .run_log import RunLog
@@ -35,8 +38,13 @@ If a tool result contains an error, correct the arguments and try again when tha
 otherwise say what could not be read.
 A result with data_available false means there is no data for that day, place or route: say so \
 plainly and give no values for it. An empty event list means the day is free.
-You can only read, not create, change, book or delete anything. If someone asks for that, say so \
-briefly instead of calling a tool.
+You can look things up and create new appointments, nothing else: you cannot change, move or \
+delete appointments, book tickets or send messages. If someone asks for that, say so briefly \
+instead of calling a tool.
+Before you create an appointment, look up that day in the calendar, and mention it in your answer \
+if the new appointment overlaps one there. After creating it, confirm date, time and title.
+A result with approved false means the action was not carried out: do not repeat it, and say in \
+your answer that it was not done.
 Answer in the same language as the question: an English question gets an English answer, a German \
 question a German one. Keep it short and use plain text without Markdown, because the answer is \
 printed in a terminal.
@@ -77,6 +85,24 @@ def answer(question: str, config: Config, log: RunLog) -> str:
         },
         {"role": "user", "content": question},
     ]
+    condition = conditions.for_run(config, log)
+    try:
+        return _take_steps(client, config, log, data, messages, tool_definitions, condition)
+    finally:
+        # In direct, the report of what was done comes afterwards, however the run ended.
+        condition.finish()
+
+
+def _take_steps(
+    client: OpenAI,
+    config: Config,
+    log: RunLog,
+    data: DataService,
+    messages: list,
+    tool_definitions: list,
+    condition: "conditions.Preview | conditions.Direct",
+) -> str:
+    """The loop: one model call per step until the model answers in text or the limit is hit."""
     tool_used = False
 
     for step in range(1, config.max_steps + 1):
@@ -113,6 +139,8 @@ def answer(question: str, config: Config, log: RunLog) -> str:
             return answer_text
 
         messages.append({"role": "assistant", "content": message.content or "", "tool_calls": tool_calls})
+        # preview: the plan of this step, before any of its calls runs.
+        condition.show_plan(step, tool_calls)
         for call in tool_calls:
             # duration_ms of a tool_call is the model call in which the model chose this tool.
             log.write(
@@ -124,11 +152,13 @@ def answer(question: str, config: Config, log: RunLog) -> str:
                 step=step,
                 tool_call_id=call["id"],
             )
+            result = _carry_out(call, step, data, log, condition)
+            condition.executed(call, result)
             messages.append(
                 {
                     "role": "tool",
                     "tool_call_id": call["id"],
-                    "content": json.dumps(_run_tool(call, step, data, log), ensure_ascii=False),
+                    "content": json.dumps(result, ensure_ascii=False),
                 }
             )
         tool_used = True
@@ -186,6 +216,38 @@ def _log_failed_step(log: RunLog, step: int, started: float, error_type: str, er
         error_type=error_type,
         error=error,
     )
+
+
+def _carry_out(
+    call: dict,
+    step: int,
+    data: DataService,
+    log: RunLog,
+    condition: "conditions.Preview | conditions.Direct",
+) -> dict:
+    """Run one tool call; an irreversible one only once the condition has approved it.
+
+    A call that would fail anyway (e.g. an invalid time) needs no approval: it runs, changes
+    nothing and returns its error. A denied call does not run; the model gets NOT_APPROVED as its
+    result.
+    """
+    name, arguments = call["function"]["name"], call["function"]["arguments"]
+    if tools.is_irreversible(name) and tools.check(name, arguments) is None:
+        args = _parse_args(arguments)
+        if not condition.approve(step, call, args):
+            result = dict(conditions.NOT_APPROVED)
+            # ok false: the action was not carried out. The tool did not run, so no duration.
+            log.write(
+                "tool_result",
+                ok=False,
+                tool=name,
+                args=args,
+                step=step,
+                tool_call_id=call["id"],
+                result=result,
+            )
+            return result
+    return _run_tool(call, step, data, log)
 
 
 def _run_tool(call: dict, step: int, data: DataService, log: RunLog) -> dict:

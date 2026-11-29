@@ -33,6 +33,11 @@ def definition(data: DataService) -> dict:
     }
 
 
+def describe(arguments: dict) -> str:
+    """The call in words, for the plan and the report."""
+    return f"read the weather in {arguments.get('city')} on {arguments.get('date')}"
+
+
 def run(arguments: dict, data: DataService) -> dict:
     day = args.day(arguments)
     name = args.text(arguments, "city")
