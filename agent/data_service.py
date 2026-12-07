@@ -21,7 +21,7 @@ def normalize_city(value: str) -> str:
 
 
 class DataService:
-    """The data service plus what it says about itself: cities, routes and the user's home."""
+    """The data service plus what it says about itself: cities, routes, home and context."""
 
     def __init__(
         self,
@@ -29,15 +29,18 @@ class DataService:
         cities: dict[str, str] | None = None,
         routes: list[tuple[str, str]] | None = None,
         home: str | None = None,
+        context: dict | None = None,
     ):
         self.base_url = base_url
+        # context.json as read at start-up ({} if it could not be read): time, quiet hours, signals.
+        self.context = context or {}
         self.cities = cities or {}  # city code -> name, e.g. "muenchen" -> "München"
         self.routes = routes or []  # (from code, to code)
         self.home = self.city_code(home) if home else None  # city code of the user's home
 
     @classmethod
     def connect(cls, base_url: str) -> "DataService":
-        """Read index.json and context.json once. If they are missing, the tools still work."""
+        """Read index.json and context.json, anew in every run. The tools work without them."""
         index = _read_json(f"{base_url}/index.json")
         context = _read_json(f"{base_url}/context.json")
         cities = index.get("cities") if isinstance(index.get("cities"), dict) else {}
@@ -48,6 +51,7 @@ class DataService:
             cities={str(code): str(name) for code, name in cities.items()},
             routes=[(str(r[0]), str(r[1])) for r in routes if isinstance(r, list) and len(r) == 2],
             home=home if isinstance(home, str) else None,
+            context=context,
         )
 
     def get(self, *segments: str, about: dict, no_data: str) -> dict:

@@ -30,6 +30,7 @@ precedence over `.env`. `.env` is git-ignored and must never be committed.
 | `MAX_STEPS` | optional, maximum steps (model calls) per run, default `10` |
 | `CONDITION` | `preview` or `direct` (exercise 5), required; best set per call, not in `.env` |
 | `AUTO_APPROVE` | optional, `1` approves every irreversible action in `preview` without asking |
+| `NOW` | optional (exercise 6), replaces the time from `context.json`, same format, e.g. `2026-10-29T23:10` |
 
 The agent uses the `openai` library against any OpenAI-compatible endpoint, so Groq is only the
 default, not a requirement.
@@ -47,7 +48,8 @@ interrupted with Ctrl+C).
 
 To try several questions in a row, start the interactive chat. It switches to `.venv` on its own;
 every question is a separate run with its own log, and `exit` quits. The condition comes from the
-argument, else from `CONDITION`; without either, the chat asks for it once:
+argument, else from `CONDITION`; without either, the chat asks for it once. Typing `--trigger`
+starts a run without a question (exercise 6):
 
 ```bash
 python chat.py preview
@@ -65,6 +67,8 @@ python chat.py preview
   which then answers or takes further steps.
 - `agent/conditions.py`: the two conditions of exercise 5, plan and approval (`preview`) or a
   report afterwards (`direct`).
+- `agent/trigger.py` and `agent/context.py`: `python -m agent --trigger` (exercise 6), the rule
+  whether to act and the context it decides on.
 - `agent/config.py`: loads `.env` and the environment.
 - `agent/run_log.py`: the per-run JSONL log.
 - `agent/cli.py`: one complete run (log, answer on stdout, errors, exit code).
@@ -81,21 +85,23 @@ specification; a field that does not apply to an event is `null`.
 |---|---|
 | `ts` | time stamp, ISO 8601 with time zone |
 | `run_id` | one ID per run |
-| `event` | `user_task`, `tool_call`, `tool_result`, `final` or `error`; in `preview` also `approval_request`, `approval_granted`, `approval_denied` |
+| `event` | `user_task` (or `trigger`), `tool_call`, `tool_result`, `final` or `error`; in `preview` also `approval_request`, `approval_granted`, `approval_denied` |
 | `tool`, `args` | tool name and arguments (for `tool_call`, `tool_result` and the approval events) |
 | `ok` | whether the step succeeded |
 | `model` | model name as sent to the endpoint |
 | `duration_ms` | duration of the step |
 | `condition` | `preview` or `direct` (`null` only if the configuration could not be loaded) |
+| `origin` | `request` (a task from the command line) or `trigger` (`python -m agent --trigger`) |
 
 What the events mean and which extra fields they carry:
 
 | `event` | step | `duration_ms` | extra fields |
 |---|---|---|---|
-| `user_task` | the question from the command line | `0` | `task`, `base_url`, `data_base_url`, `max_steps`, `auto_approve` |
+| `user_task` | the question from the command line | `0` | `task`, `base_url`, `data_base_url`, `max_steps`, `auto_approve`, `now`, `now_source` |
+| `trigger` | instead of `user_task` in a triggered run: the context and the decision | `0` | as `user_task`, plus `quiet_hours`, `in_quiet_hours`, `signals`, `decision`, `skipped_because`, `reason`, `task` |
 | `tool_call` | the model asks for a tool | the model call | `step`, `tool_call_id` |
 | `tool_result` | the tool ran; `ok` is `false` if it returned an error (a day, place or route without data is a valid result) | the tool execution | `step`, `tool_call_id`, `result` |
-| `final` | the model answers; the run ends with exit code 0 | the model call | `step`, `answer` |
+| `final` | the model answers (or a triggered run does nothing, with `acted: false`); the run ends with exit code 0 | the model call | `step`, `answer` |
 | `error` with `fatal: false` | one step failed, the next step tries again | the failed model call | `step`, `error_type`, `error` |
 | `error` with `fatal: true` | the run ends without an answer (exit code ≠ 0) | the run up to the error | `error_type`, `error`, `exit_code` |
 | `approval_request` | `preview` only: the agent asks before an irreversible action | `null` | `step`, `tool_call_id`, `question` |
@@ -421,3 +427,141 @@ the location "all day" for the buffer; the description of `location` now says to
 the user names a place, and three further runs left it empty. In the `direct` run of the
 exercise 3 task the model answered the English question in German, as it occasionally did before
 exercise 5; that is the model, not the condition.
+
+## Exercise 6: The context trigger
+
+So far the agent waited for a task. `python -m agent --trigger` gets none: it reads the context,
+decides in code whether there is anything to do, and if so acts once. It is a single run, as a
+cron entry would start it, and it ends by itself: no service, no endless loop.
+
+### Calling it
+
+Outside the quiet hours (the time comes from `context.json`: 2026-10-29, 07:20):
+
+```bash
+CONDITION=direct python -m agent --trigger
+```
+
+```
+Acting on signal travel_time: it is 2026-10-29 07:20, outside the quiet hours (22:00-07:00).
+No train connection fits the criteria: all departures from Ulm to München on 2026-10-29 are before 10:00, so none leave after your Standup ends (10:00) and arrive before the Werkstattbesuch starts at 11:00. Therefore no travel time can be added.
+```
+
+Inside the quiet hours, with `NOW` replacing the time from the context:
+
+```bash
+NOW=2026-10-29T23:10 CONDITION=direct python -m agent --trigger
+```
+
+```
+Nothing to do: it is 2026-10-29 23:10, within the quiet hours (22:00-07:00).
+```
+
+In PowerShell:
+
+```powershell
+$env:CONDITION = "direct"; python -m agent --trigger
+$env:NOW = "2026-10-29T23:10"; $env:CONDITION = "direct"; python -m agent --trigger
+Remove-Item Env:NOW, Env:CONDITION
+```
+
+As a cron entry, e.g. every 30 minutes: `*/30 * * * * cd /path/to/repo && CONDITION=direct
+.venv/bin/python -m agent --trigger`. `--trigger` takes no task (`python -m agent --trigger "..."`
+is a usage error, exit code 2), and it still needs `CONDITION` like every run.
+
+### The context
+
+On every run the agent reads `context.json` via `DATA_BASE_URL`, together with `index.json`:
+
+```json
+{"now": "2026-10-29T07:20", "quiet_hours": ["22:00", "07:00"], "home": "Ulm",
+ "signals": [{"type": "travel_time", "note": "Zwischen Standup in Ulm (bis 10:00) und Werkstattbesuch in München (ab 11:00) liegt keine Reisezeit im Kalender."}]}
+```
+
+`NOW`, in the same format as `now`, replaces the time from the context; an invalid `NOW` is a
+configuration error. The same time is now "today" for every run, requested or triggered: the
+system prompt says "Today is Thursday, 2026-10-29, the time is 07:20" instead of using the
+computer's clock, so "tomorrow" means 30 Oct in the mock data. A requested run whose context has no
+time falls back to the clock.
+
+### The rule, in code
+
+`decide()` in `agent/trigger.py` decides, not the model:
+
+- **within the quiet hours** (from the start up to, not including, the end; `22:00`-`07:00` spans
+  midnight, so 22:00 and 06:59 are quiet, 07:00 is not): do nothing,
+- **no signal** (`signals` empty or missing): do nothing,
+- otherwise: act.
+
+Doing nothing means no model call and no tool: the reason goes to standard output ("Nothing to
+do: ..."; both reasons if both apply) and the run ends normally with exit code 0. A context the
+agent cannot decide on is an error with exit code 1, because the agent cannot tell whether it may
+act: `context.json` cannot be read, it has no valid `now` and `NOW` is not set, or its quiet
+hours or signals are malformed. Context without `quiet_hours` means there are none.
+
+### Acting
+
+Every signal becomes the task of an ordinary agent run, with the same tools, system prompt and
+loop as a requested one. A `travel_time` signal becomes: look up today's appointments and the
+trains between the two places; if a train leaves after the first appointment ends, is still ahead
+and arrives before the second one starts, block its travel time in the calendar; **if no train
+fits, create nothing and report that there is no feasible connection, and why**. Signals of other
+types get a general task with the same rule: create something only if there is a feasible
+solution.
+
+With the mock data there is none: all trains from Ulm to Munich on 29 Oct leave before the Standup
+ends at 10:00 (the last one, ICE 598, at 09:12). So the agent creates nothing and says so, as in
+the example above.
+
+Whether the agent asks before creating something or acts directly is still decided by
+`CONDITION`, not by the trigger. The reason for acting ("Acting on signal ...") comes first on
+standard output, followed by the answer; plan, question and report go to standard error as in
+exercise 5.
+
+### Origin in the log
+
+Every line carries `origin`: `request` or `trigger`. A triggered run starts with a `trigger` line
+instead of `user_task`, which holds the time and where it came from (`now`, `now_source`), the
+quiet hours, the signals that triggered the run, the decision and its reason, and the task the
+signals became. A run that does nothing ends right after it with `final` and `acted: false`:
+
+```
+{"event": "trigger", "origin": "trigger", "condition": "direct", "now": "2026-10-29T23:10", "now_source": "NOW", "quiet_hours": "22:00-07:00", "in_quiet_hours": true, "signals": [{"type": "travel_time", "note": "..."}], "decision": "skip", "skipped_because": ["quiet_hours"], "reason": "Nothing to do: it is 2026-10-29 23:10, within the quiet hours (22:00-07:00).", ...}
+{"event": "final", "origin": "trigger", "answer": "Nothing to do: ...", "acted": false, ...}
+```
+
+### Checking the case without a signal
+
+With a local copy of the mock data (README of the data repository, "Ohne Netz"), outside this
+repository:
+
+```bash
+git clone https://github.com/jhbelz/agentic-interaction-data.git
+# in agentic-interaction-data/v1/context.json: "signals": []
+cd agentic-interaction-data && python -m http.server 8000
+# in this repository, in a second terminal:
+DATA_BASE_URL=http://localhost:8000/v1 CONDITION=direct python -m agent --trigger
+```
+
+```
+Nothing to do: the context has no signal.
+```
+
+### Code
+
+- `agent/context.py`: reads time, quiet hours and signals (`Context.read`), `in_quiet_hours()`,
+  `parse_now()` for the format of `now` and `NOW`, `current_time()` for every run.
+- `agent/trigger.py`: `decide()` is the rule, `task_for()` turns the signals into a task, `run()`
+  logs the `trigger` line and either stops or hands the task to `core.answer()`.
+- `agent/cli.py`: `--trigger` selects the triggered run; `RunLog` gets the origin.
+- `agent/data_service.py`: keeps `context.json` as read at start-up.
+
+### Tests for exercise 6
+
+The offline tests cover the quiet-hours rule on its own (across midnight, within one day, the
+boundaries) and whole triggered runs: acting on the signal outside quiet hours (task, time,
+stdout, log), doing nothing at five times within quiet hours and without a signal (no model call,
+no data request, reason on stdout), both reasons at once, the time from `NOW` and from the
+context, no feasible solution creating nothing, `CONDITION` still deciding whether to ask, an
+unreadable or incomplete context, an invalid `NOW`, a missing `CONDITION`, `--trigger` with a
+task, and requested runs logged as `request`.

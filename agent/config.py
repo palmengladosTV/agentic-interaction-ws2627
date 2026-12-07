@@ -2,9 +2,12 @@
 
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+from .context import parse_now
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REQUIRED = ("OPENAI_BASE_URL", "MODEL", "OPENAI_API_KEY", "DATA_BASE_URL")
@@ -29,6 +32,8 @@ class Config:
     condition: str
     max_steps: int = DEFAULT_MAX_STEPS
     auto_approve: bool = False
+    # NOW replaces the time from context.json (exercise 6), e.g. 2026-10-29T23:10.
+    now: datetime | None = None
 
 
 def load_config() -> Config:
@@ -47,7 +52,20 @@ def load_config() -> Config:
         condition=_condition(),
         max_steps=_max_steps(),
         auto_approve=_auto_approve(),
+        now=_now(),
     )
+
+
+def _now() -> datetime | None:
+    raw = os.environ.get("NOW", "").strip()
+    if not raw:
+        return None
+    try:
+        return parse_now(raw)
+    except ValueError:
+        raise ConfigError(
+            f"NOW must have the format of 'now' in context.json, YYYY-MM-DDTHH:MM, got {raw!r}"
+        ) from None
 
 
 def _condition() -> str:

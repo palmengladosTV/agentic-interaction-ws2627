@@ -36,7 +36,8 @@ def main() -> int:
         # Every run of this chat uses the same condition.
         os.environ["CONDITION"] = _choose_condition()
         print(f"Calendar agent - interactive test, CONDITION={os.environ['CONDITION']}")
-        print("Every question is a separate run with its own log in logs/. Type 'exit' to quit.")
+        print("Every question is a separate run with its own log in logs/. Type 'exit' to quit,")
+        print("or '--trigger' for a run without a question that acts on the context (exercise 6).")
         while True:
             question = input("\nYou: ").strip()
             if not question:
@@ -45,7 +46,10 @@ def main() -> int:
                 return 0
 
             # In preview, plan and questions come first (on stderr), then the answer.
-            exit_code, log_path = run(question)
+            if question == "--trigger":
+                exit_code, log_path = run("", triggered=True)
+            else:
+                exit_code, log_path = run(question)
             status = "" if exit_code == 0 else f"exit code {exit_code}, "
             print(f"({status}log: {log_path.relative_to(ROOT)})")
     except (EOFError, KeyboardInterrupt):

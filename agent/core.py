@@ -11,7 +11,7 @@ irreversible call waits for approval. The model calls are the same in both condi
 
 import json
 import time
-from datetime import date
+from datetime import datetime
 
 import openai
 from openai import OpenAI
@@ -27,7 +27,8 @@ REQUEST_TIMEOUT_SECONDS = 60
 STEP_RETRY_DELAY_SECONDS = 5
 
 SYSTEM_PROMPT = """\
-You are an assistant for appointments, weather and train connections. Today is {today}.{home}
+You are an assistant for appointments, weather and train connections. Today is {today}, the time \
+is {time}.{home}
 Take every fact from the tools. Never invent or guess appointments, weather, trains or times, and \
 do not fill gaps with general knowledge.
 Convert every date in the question to YYYY-MM-DD for the tools, and resolve relative dates such as \
@@ -62,9 +63,10 @@ class StepLimitError(AgentError):
     """The model did not answer within the step limit."""
 
 
-def answer(question: str, config: Config, log: RunLog) -> str:
-    """Answer one question with the tools and return the model's text answer.
+def answer(question: str, config: Config, log: RunLog, data: DataService, now: datetime) -> str:
+    """Answer one question (or work on one triggered task) with the tools; return the answer.
 
+    data is the connected data service, now the agent's current time (from NOW or context.json).
     Raises StepLimitError if there is no answer after config.max_steps steps, and lets errors
     through that another step cannot fix.
     """
@@ -72,15 +74,15 @@ def answer(question: str, config: Config, log: RunLog) -> str:
         base_url=config.base_url, api_key=config.api_key, timeout=REQUEST_TIMEOUT_SECONDS
     )
     # Cities, routes and the user's home come from the data service, not from the code.
-    data = DataService.connect(config.data_base_url)
     tool_definitions = tools.definitions(data)
-    today = date.today()
     home = data.describe_home()
     messages = [
         {
             "role": "system",
             "content": SYSTEM_PROMPT.format(
-                today=f"{today:%A}, {today.isoformat()}", home=f" {home}" if home else ""
+                today=f"{now:%A}, {now:%Y-%m-%d}",
+                time=f"{now:%H:%M}",
+                home=f" {home}" if home else "",
             ),
         },
         {"role": "user", "content": question},

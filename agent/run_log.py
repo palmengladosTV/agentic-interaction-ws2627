@@ -1,8 +1,8 @@
 """Per-run JSONL log: every run gets its own file, one JSON object per line.
 
 Every line carries the fields of the run log specification: ts, run_id, event, tool, args, ok,
-model and duration_ms, and since exercise 5 the condition (preview or direct). Fields that do not
-apply to an event are null.
+model and duration_ms, since exercise 5 the condition (preview or direct) and since exercise 6
+the origin (request or trigger). Fields that do not apply to an event are null.
 """
 
 import json
@@ -12,6 +12,8 @@ from pathlib import Path
 
 EVENTS = (
     "user_task",
+    # The first line of a triggered run (exercise 6), instead of user_task.
+    "trigger",
     "tool_call",
     "tool_result",
     "final",
@@ -28,8 +30,10 @@ def _now() -> datetime:
 
 
 class RunLog:
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, origin: str = "request"):
         self.run_id = uuid.uuid4().hex[:12]
+        # "request": a task from the command line; "trigger": python -m agent --trigger.
+        self.origin = origin
         # Both are set once the configuration is loaded; lines before that carry null.
         self.model: str | None = None
         self.condition: str | None = None
@@ -59,6 +63,7 @@ class RunLog:
             "model": self.model,
             "duration_ms": duration_ms,
             "condition": self.condition,
+            "origin": self.origin,
             **details,
         }
         self._file.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
